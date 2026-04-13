@@ -1,0 +1,485 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Apple Hunter vs. Zombies</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <style>
+        body {
+            margin: 0;
+            overflow: hidden;
+            background-color: #2d5a27;
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+            touch-action: none;
+            user-select: none;
+        }
+        canvas {
+            display: block;
+            image-rendering: auto;
+        }
+        #ui-layer {
+            position: absolute;
+            top: 20px;
+            left: 20px;
+            pointer-events: none;
+            color: white;
+            text-shadow: 2px 2px 4px rgba(0,0,0,0.8);
+            z-index: 10;
+        }
+        .btn-overlay {
+            position: absolute;
+            top: 50%;
+            left: 50%;
+            transform: translate(-50%, -50%);
+            text-align: center;
+            background: rgba(15, 23, 42, 0.95);
+            padding: 2.5rem;
+            border-radius: 1.5rem;
+            color: white;
+            pointer-events: auto;
+            border: 4px solid #4ade80;
+            box-shadow: 0 25px 50px -12px rgba(0, 0, 0, 0.5);
+            z-index: 20;
+            min-width: 320px;
+        }
+    </style>
+</head>
+<body>
+
+    <!-- User Interface -->
+    <div id="ui-layer">
+        <div class="flex items-center gap-2 mb-1">
+            <span class="text-2xl font-bold text-red-400">🍎 Apples:</span>
+            <span id="apple-count" class="text-3xl font-black">0</span>
+        </div>
+        <div class="text-xl font-medium opacity-90">Score: <span id="score">0</span></div>
+    </div>
+
+    <!-- Start Screen -->
+    <div id="start-screen" class="btn-overlay">
+        <h1 class="text-5xl font-black mb-6 text-green-400 tracking-tight">APPLE HUNTER</h1>
+        <div class="space-y-3 text-lg mb-8 text-slate-300">
+            <p>🌳 Click <strong>Trees</strong> to pick apples.</p>
+            <p>🧟 Click <strong>Zombies</strong> to throw apples.</p>
+            <p>🚫 Don't let them reach the bottom!</p>
+        </div>
+        <button id="start-btn" class="bg-green-500 hover:bg-green-400 text-white font-bold py-4 px-10 rounded-full text-2xl transition-all transform hover:scale-105 active:scale-95 shadow-lg">
+            PLAY NOW
+        </button>
+    </div>
+
+    <!-- Game Over Screen -->
+    <div id="game-over-screen" class="btn-overlay hidden">
+        <h1 class="text-5xl font-black mb-4 text-red-500">GAME OVER</h1>
+        <p class="text-2xl mb-8 text-slate-300">You survived with a score of <br><span id="final-score" class="text-4xl text-white font-bold">0</span></p>
+        <button id="restart-btn" class="bg-blue-500 hover:bg-blue-400 text-white font-bold py-4 px-10 rounded-full text-2xl transition-all transform hover:scale-105 active:scale-95 shadow-lg">
+            TRY AGAIN
+        </button>
+    </div>
+
+    <canvas id="gameCanvas"></canvas>
+
+    <script>
+        /**
+         * GAME ENGINE CONFIGURATION
+         */
+        const canvas = document.getElementById('gameCanvas');
+        const ctx = canvas.getContext('2d');
+        const appleCounter = document.getElementById('apple-count');
+        const scoreCounter = document.getElementById('score');
+        const startScreen = document.getElementById('start-screen');
+        const gameOverScreen = document.getElementById('game-over-screen');
+        
+        // Game State Variables
+        let gameState = 'START';
+        let score = 0;
+        let apples = 5;
+        let scrollY = 0;
+        let entities = [];
+        let projectiles = [];
+        let particles = [];
+        let lastTime = performance.now();
+        let spawnTimer = 0;
+
+        const ROAD_WIDTH = 320;
+        const TREE_SPACING = 240;
+        const SCROLL_SPEED = 2.5;
+
+        /**
+         * INITIALIZATION & RESIZING
+         */
+        function resize() {
+            canvas.width = window.innerWidth;
+            canvas.height = window.innerHeight;
+        }
+        window.addEventListener('resize', resize);
+        resize();
+
+        /**
+         * DRAWING UTILITIES (SVG-Style Vectors)
+         */
+        function drawTree(x, y, hasApple) {
+            // Shadow
+            ctx.fillStyle = 'rgba(0,0,0,0.2)';
+            ctx.beginPath();
+            ctx.ellipse(x, y + 35, 30, 15, 0, 0, Math.PI * 2);
+            ctx.fill();
+
+            // Trunk
+            ctx.fillStyle = '#5d4037';
+            ctx.fillRect(x - 12, y, 24, 45);
+
+            // Foliage
+            ctx.fillStyle = '#1b5e20';
+            ctx.beginPath();
+            ctx.arc(x, y - 25, 45, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.fillStyle = '#2e7d32';
+            ctx.beginPath();
+            ctx.arc(x - 10, y - 35, 35, 0, Math.PI * 2);
+            ctx.fill();
+
+            // Apples
+            if (hasApple) {
+                ctx.fillStyle = '#ff1744';
+                const applePositions = [[15, -45], [-20, -25], [5, -15], [20, -10], [-5, -50]];
+                applePositions.forEach(pos => {
+                    ctx.beginPath();
+                    ctx.arc(x + pos[0], y + pos[1], 7, 0, Math.PI * 2);
+                    ctx.fill();
+                    // Shine
+                    ctx.fillStyle = 'white';
+                    ctx.beginPath();
+                    ctx.arc(x + pos[0] - 2, y + pos[1] - 2, 2, 0, Math.PI * 2);
+                    ctx.fill();
+                    ctx.fillStyle = '#ff1744';
+                });
+            }
+        }
+
+        function drawZombie(x, y) {
+            ctx.save();
+            // Simple bounce animation
+            const bounce = Math.sin(Date.now() / 150) * 3;
+            
+            // Shadow
+            ctx.fillStyle = 'rgba(0,0,0,0.2)';
+            ctx.beginPath();
+            ctx.ellipse(x, y + 20, 20, 10, 0, 0, Math.PI * 2);
+            ctx.fill();
+
+            // Body
+            ctx.fillStyle = '#33691e'; // Dark green suit
+            ctx.fillRect(x - 15, y - 10 + bounce, 30, 30);
+            
+            // Arms
+            ctx.fillStyle = '#8bc34a';
+            ctx.fillRect(x - 25, y - 5 + bounce, 12, 8);
+            ctx.fillRect(x + 13, y - 5 + bounce, 12, 8);
+
+            // Head
+            ctx.fillStyle = '#9ccc65';
+            ctx.fillRect(x - 12, y - 30 + bounce, 24, 22);
+            
+            // Eyes
+            ctx.fillStyle = 'red';
+            ctx.fillRect(x - 7, y - 22 + bounce, 4, 4);
+            ctx.fillRect(x + 3, y - 22 + bounce, 4, 4);
+            ctx.restore();
+        }
+
+        function drawCave(x, y) {
+            const gradient = ctx.createRadialGradient(x, y, 10, x, y, 80);
+            gradient.addColorStop(0, '#000000');
+            gradient.addColorStop(1, '#37474f');
+            
+            ctx.fillStyle = gradient;
+            ctx.beginPath();
+            ctx.arc(x, y, 70, Math.PI, 0);
+            ctx.fill();
+            
+            // Rocks around cave
+            ctx.fillStyle = '#455a64';
+            ctx.beginPath();
+            ctx.arc(x - 75, y, 20, 0, Math.PI * 2);
+            ctx.arc(x + 75, y, 25, 0, Math.PI * 2);
+            ctx.fill();
+        }
+
+        /**
+         * GAME OBJECT CLASSES
+         */
+        class Entity {
+            constructor(type, x, y) {
+                this.type = type;
+                this.x = x;
+                this.y = y;
+                this.hasApple = true;
+                this.health = 1;
+                this.speed = type === 'zombie' ? 1.8 + (score / 2000) : 0;
+            }
+
+            update() {
+                if (this.type === 'zombie') {
+                    this.y += this.speed;
+                    if (this.y > canvas.height - 40) gameOver();
+                }
+            }
+
+            draw() {
+                if (this.type === 'tree') drawTree(this.x, this.y, this.hasApple);
+                if (this.type === 'zombie') drawZombie(this.x, this.y);
+                if (this.type === 'cave') drawCave(this.x, this.y);
+            }
+        }
+
+        class Projectile {
+            constructor(targetX, targetY) {
+                this.x = canvas.width / 2;
+                this.y = canvas.height - 80;
+                const angle = Math.atan2(targetY - this.y, targetX - this.x);
+                this.vx = Math.cos(angle) * 12;
+                this.vy = Math.sin(angle) * 12;
+                this.active = true;
+            }
+
+            update() {
+                this.x += this.vx;
+                this.y += this.vy;
+
+                // Offscreen check
+                if (this.x < 0 || this.x > canvas.width || this.y < 0 || this.y > canvas.height) {
+                    this.active = false;
+                }
+
+                // Hit detection
+                entities.forEach(e => {
+                    if (e.type === 'zombie' && e.health > 0) {
+                        const dist = Math.hypot(this.x - e.x, this.y - e.y);
+                        if (dist < 35) {
+                            e.health = 0;
+                            this.active = false;
+                            score += 100;
+                            createExplosion(e.x, e.y, '#8bc34a', 15);
+                        }
+                    }
+                });
+            }
+
+            draw() {
+                ctx.fillStyle = '#ff1744';
+                ctx.beginPath();
+                ctx.arc(this.x, this.y, 10, 0, Math.PI * 2);
+                ctx.fill();
+                ctx.fillStyle = '#2e7d32';
+                ctx.fillRect(this.x - 2, this.y - 14, 4, 6);
+            }
+        }
+
+        function createExplosion(x, y, color, count = 8) {
+            for (let i = 0; i < count; i++) {
+                particles.push({
+                    x, y,
+                    vx: (Math.random() - 0.5) * 10,
+                    vy: (Math.random() - 0.5) * 10,
+                    life: 1.0,
+                    color: color,
+                    size: Math.random() * 5 + 2
+                });
+            }
+        }
+
+        /**
+         * CORE GAME LOGIC
+         */
+        function spawnTree(yOffset) {
+            const side = Math.random() > 0.5 ? 1 : -1;
+            const x = (canvas.width / 2) + (side * (ROAD_WIDTH / 2 + 80 + Math.random() * 50));
+            entities.push(new Entity('tree', x, yOffset));
+        }
+
+        function spawnZombie() {
+            const x = (canvas.width / 2) - 60 + Math.random() * 120;
+            entities.push(new Entity('zombie', x, -50));
+        }
+
+        function initGame() {
+            score = 0;
+            apples = 5;
+            entities = [];
+            projectiles = [];
+            particles = [];
+            spawnTimer = 0;
+            scrollY = 0;
+            
+            // Start with some trees
+            for (let i = 0; i < 6; i++) {
+                spawnTree(i * TREE_SPACING);
+            }
+            // Add the cave
+            entities.push(new Entity('cave', canvas.width / 2, -100));
+            
+            gameState = 'PLAYING';
+        }
+
+        function gameOver() {
+            gameState = 'GAMEOVER';
+            gameOverScreen.classList.remove('hidden');
+            document.getElementById('final-score').innerText = Math.floor(score);
+        }
+
+        function handleInput(e) {
+            if (gameState !== 'PLAYING') return;
+
+            const rect = canvas.getBoundingClientRect();
+            const clientX = e.clientX || (e.touches && e.touches[0].clientX);
+            const clientY = e.clientY || (e.touches && e.touches[0].clientY);
+            
+            const x = clientX - rect.left;
+            const y = clientY - rect.top;
+
+            let pickedApple = false;
+
+            // 1. Try picking apples from trees
+            entities.forEach(en => {
+                if (en.type === 'tree' && en.hasApple) {
+                    const dist = Math.hypot(x - en.x, y - (en.y - 20));
+                    if (dist < 60) {
+                        en.hasApple = false;
+                        apples++;
+                        pickedApple = true;
+                        createExplosion(en.x, en.y - 25, '#ff1744');
+                        // Regrow after 7 seconds
+                        setTimeout(() => { if(gameState === 'PLAYING') en.hasApple = true; }, 7000);
+                    }
+                }
+            });
+
+            // 2. If didn't pick apple, throw apple at zombies
+            if (!pickedApple && apples > 0) {
+                projectiles.push(new Projectile(x, y));
+                apples--;
+            }
+        }
+
+        /**
+         * GAME LOOP
+         */
+        function loop(now) {
+            const dt = (now - lastTime) / 16.67; // Normalized delta
+            lastTime = now;
+
+            if (gameState === 'PLAYING') {
+                ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+                // 1. Draw Environment (Road)
+                ctx.fillStyle = '#424242';
+                ctx.fillRect(canvas.width / 2 - ROAD_WIDTH / 2, 0, ROAD_WIDTH, canvas.height);
+                
+                // Road Shoulder
+                ctx.fillStyle = '#37474f';
+                ctx.fillRect(canvas.width / 2 - ROAD_WIDTH / 2 - 10, 0, 10, canvas.height);
+                ctx.fillRect(canvas.width / 2 + ROAD_WIDTH / 2, 0, 10, canvas.height);
+
+                // Animated Road Lines
+                ctx.strokeStyle = '#fdd835';
+                ctx.lineWidth = 6;
+                ctx.setLineDash([40, 40]);
+                ctx.lineDashOffset = -scrollY;
+                ctx.beginPath();
+                ctx.moveTo(canvas.width / 2, 0);
+                ctx.lineTo(canvas.width / 2, canvas.height);
+                ctx.stroke();
+                ctx.setLineDash([]);
+
+                scrollY += SCROLL_SPEED * dt;
+                spawnTimer += dt;
+
+                // 2. Logic: Spawning
+                const currentSpawnRate = Math.max(25, 100 - (score / 500));
+                if (spawnTimer > currentSpawnRate) {
+                    spawnZombie();
+                    spawnTimer = 0;
+                }
+
+                if (Math.floor(scrollY) % TREE_SPACING < SCROLL_SPEED * dt) {
+                    spawnTree(-120);
+                }
+
+                // 3. Update & Draw Entities
+                entities = entities.filter(e => {
+                    e.y += SCROLL_SPEED * dt;
+                    e.update();
+                    e.draw();
+                    // Clean up far offscreen objects
+                    return e.y < canvas.height + 300 && e.health > 0;
+                });
+
+                // 4. Update & Draw Projectiles
+                projectiles = projectiles.filter(p => {
+                    p.update();
+                    p.draw();
+                    return p.active;
+                });
+
+                // 5. Update & Draw Particles
+                particles = particles.filter(p => {
+                    p.x += p.vx;
+                    p.y += p.vy;
+                    p.life -= 0.05;
+                    ctx.globalAlpha = p.life;
+                    ctx.fillStyle = p.color;
+                    ctx.beginPath();
+                    ctx.arc(p.x, p.y, p.size, 0, Math.PI * 2);
+                    ctx.fill();
+                    ctx.globalAlpha = 1.0;
+                    return p.life > 0;
+                });
+
+                // 6. Draw Player
+                const px = canvas.width / 2;
+                const py = canvas.height - 80;
+                // Player body
+                ctx.fillStyle = '#1e88e5';
+                ctx.fillRect(px - 15, py - 35, 30, 40);
+                ctx.fillStyle = '#ffcc80';
+                ctx.fillRect(px - 10, py - 55, 20, 20);
+                // Hat
+                ctx.fillStyle = '#3f51b5';
+                ctx.fillRect(px - 12, py - 58, 24, 6);
+
+                // UI Update
+                appleCounter.innerText = apples;
+                scoreCounter.innerText = Math.floor(score);
+                score += 0.2 * dt;
+            }
+
+            requestAnimationFrame(loop);
+        }
+
+        /**
+         * EVENT LISTENERS
+         */
+        canvas.addEventListener('mousedown', handleInput);
+        canvas.addEventListener('touchstart', (e) => {
+            e.preventDefault();
+            handleInput(e);
+        }, { passive: false });
+
+        document.getElementById('start-btn').onclick = () => {
+            startScreen.classList.add('hidden');
+            initGame();
+        };
+
+        document.getElementById('restart-btn').onclick = () => {
+            gameOverScreen.classList.add('hidden');
+            initGame();
+        };
+
+        // Start Loop
+        requestAnimationFrame(loop);
+
+    </script>
+</body>
+</html>
